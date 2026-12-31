@@ -110,4 +110,184 @@ function state(l, now) {
 if (!l.ends_at) return "live";
 var end = new Date(l.ends_at).getTime();
 if (end > now) return "live";
-if (l.after_end === "show_ended" && now - end
+if (l.after_end === "show_ended" && now - end < (l.ended_visible_days || 14) * DAY) return "ended";
+return "hidden";
+}
+function el(tag, cls, text) {
+var e = document.createElement(tag);
+if (cls) e.className = cls;
+if (text != null) e.textContent = text;
+return e;
+}
+function icon(key) {
+var wrap = el("div", "ico");
+wrap.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[key] || ICONS.link) + "</svg>";
+return wrap;
+}
+function endsText(l, now) {
+if (!l.ends_at) return null;
+var left = new Date(l.ends_at).getTime() - now;
+if (left <= 0 || left > 7 * DAY) return null;
+if (left < DAY) return "Ends today";
+var d = Math.ceil(left / DAY);
+return "Ends in " + d + " day" + (d === 1 ? "" : "s");
+}
+function safeUrl(u) { return /^(https?:\/\/|mailto:)/i.test(u || "") ? u : null; }
+function videoId(u) {
+var m = /^https?:\/\/(?:www\.|m\.)?(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:[^#]*&)?v=|live\/|shorts\/|embed\/))([\w-]{11})(?![\w-])/i.exec(u || "");
+return m ? m[1] : null;
+}
+function track(node, l, shared) {
+var src = shared ? (SRC ? ("links-" + SRC).slice(0, 40) : "links") : SRC;
+var fn = function () {
+if (String(l.id).indexOf("fb") === 0) return;
+try { rpc("track_click", { p_link: l.id, p_source: src }, { keepalive: true }).catch(function () {}); } catch (e) {}
+};
+node.addEventListener("click", fn);
+node.addEventListener("auxclick", fn);
+}
+function picture(id) {
+var shot = el("div", "shot");
+var img = document.createElement("img");
+img.alt = "";
+var small = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg", tried = false;
+function useSmall() { if (tried) { img.remove(); return; } tried = true; img.src = small; }
+img.onload = function () { if (!tried && img.naturalWidth <= 120) useSmall(); };
+img.onerror = useSmall;
+img.src = "https://i.ytimg.com/vi/" + id + "/maxresdefault.jpg";
+shot.appendChild(img);
+return shot;
+}
+function video(l, id) {
+var a = el("a", "vid");
+a.href = l.url; a.rel = "noopener";
+a.appendChild(picture(id));
+a.appendChild(el("div", "t", l.title));
+track(a, l, true);
+return a;
+}
+function episode(l, id, title) {
+var a = el("a", "ep");
+a.href = l.url; a.rel = "noopener";
+var shot = picture(id);
+a.appendChild(shot);
+var cta = el("div", "cta"), play = el("div", "play"), body = el("div", "body");
+play.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l16 9-16 9z"/></svg>';
+body.appendChild(el("div", "t", l.title));
+if (title) body.appendChild(el("div", "s", title));
+cta.appendChild(play); cta.appendChild(body);
+a.appendChild(cta);
+track(a, l, true);
+return a;
+}
+function card(l, st, now, label) {
+var ended = st === "ended";
+var href = ended ? null : safeUrl(l.url);
+var node = href ? el("a", "link") : el("div", "link");
+if (href) { node.href = href; node.rel = "noopener"; }
+if (l.is_featured && !ended) node.classList.add("featured");
+if (ended) node.classList.add("ended");
+node.appendChild(icon(l.icon));
+var body = el("div", "body");
+body.appendChild(el("div", "t", label || l.title));
+if (label && label !== l.title && href) node.setAttribute("aria-label", l.title);
+if (l.subtitle) body.appendChild(el("div", "s", l.subtitle));
+var soon = ended ? null : endsText(l, now);
+if (soon) body.appendChild(el("div", "soon", soon));
+node.appendChild(body);
+if (ended) {
+node.appendChild(el("span", "pill", "Ended " + new Date(l.ends_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })));
+} else if (href) {
+var a = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+a.setAttribute("viewBox", "0 0 24 24"); a.setAttribute("class", "arrow");
+a.innerHTML = '<path d="M9 5l7 7-7 7"/>';
+node.appendChild(a);
+track(node, l);
+}
+return node;
+}
+function isSocial(l) { return !videoId(l.url) && /^https?:\/\/(www\.)?(instagram|tiktok|linkedin|youtube)\.com\//i.test(l.url || ""); }
+function live(data, now) {
+var out = [];
+((data && data.links) || []).forEach(function (l) {
+var st = state(l, now);
+if (st !== "hidden") out.push({ l: l, st: st });
+});
+return out;
+}
+function render(data, note) {
+var now = Date.now(), main = data.main || {}, s = main.settings || {};
+if (s.bio) document.getElementById("bio").textContent = s.bio;
+var root = document.getElementById("links");
+root.textContent = "";
+if (note) root.appendChild(el("p", "note", note));
+var ep = null, more = [];
+live(data.pod, now).forEach(function (x) {
+if (x.st !== "live" || !videoId(x.l.url)) return;
+if (x.l.is_featured) { if (!ep) ep = x.l; }
+else more.push(x.l);
+});
+if (ep) root.appendChild(episode(ep, videoId(ep.url), ep.subtitle));
+if (more.length) {
+root.appendChild(el("h2", null, ep ? "More videos" : "Videos"));
+var box = el("div", "vids");
+more.forEach(function (l) { box.appendChild(video(l, videoId(l.url))); });
+root.appendChild(box);
+}
+var order = [], groups = {}, social = [];
+live(main, now).forEach(function (x) {
+if (x.l.is_featured && x.st === "live") { root.appendChild(card(x.l, x.st, now)); return; }
+if (x.st === "live" && isSocial(x.l)) { social.push(x.l); return; }
+var key = x.l.section || "";
+if (!groups[key]) { groups[key] = []; order.push(key); }
+groups[key].push(x);
+});
+if (social.length) {
+var row = el("div", "social");
+social.forEach(function (l) {
+var a = el("a"); a.href = l.url; a.rel = "noopener";
+a.appendChild(icon(l.icon)); a.appendChild(el("span", null, l.title));
+track(a, l); row.appendChild(a);
+});
+root.appendChild(row);
+}
+order.forEach(function (key) {
+if (key) root.appendChild(el("h2", null, key));
+groups[key].forEach(function (x) { root.appendChild(card(x.l, x.st, now)); });
+});
+}
+function readCache() {
+try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "null"); } catch (e) { return null; }
+}
+function writeCache(d) {
+try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)); } catch (e) {}
+}
+function get(page) {
+return rpc("get_page", { p_page: page })
+.then(function (r) { if (!r.ok) throw new Error("bad status"); return r.json(); })
+.then(function (d) { if (!d || !d.links) throw new Error("bad data"); return d; });
+}
+var cached = readCache(), done = false;
+var timer = cached ? setTimeout(function () { if (!done) render(cached); }, 2500) : null;
+Promise.all([get("main"), get("podcast").catch(function () { return cached && cached.pod; })])
+.then(function (both) {
+var data = { main: both[0], pod: both[1] || null };
+done = true; clearTimeout(timer);
+writeCache(data);
+render(data);
+})
+.catch(function () {
+done = true; clearTimeout(timer);
+if (cached) { render(cached); return; }
+render({ main: { links: C.FALLBACK_LINKS } }, "Showing my main profiles while the rest loads.");
+});
+try {
+if (!sessionStorage.getItem("ant_links_viewed_" + PAGE)) {
+sessionStorage.setItem("ant_links_viewed_" + PAGE, "1");
+rpc("track_view", { p_source: SRC, p_page: PAGE }, { keepalive: true }).catch(function () {});
+}
+} catch (e) {}
+})();
+</script>
+</body>
+</html>
